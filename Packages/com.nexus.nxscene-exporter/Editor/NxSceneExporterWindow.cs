@@ -1585,7 +1585,9 @@ namespace Nexus.NxScene.Editor
         {
             if (string.IsNullOrWhiteSpace(value)) return "package";
             foreach (var invalid in Path.GetInvalidFileNameChars()) value = value.Replace(invalid.ToString(), "_");
-            return value.Replace('/', '_').Replace('\\', '_').Trim();
+            var chars = value.Select(c => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == ' ' ? c : '_').ToArray();
+            string cleaned = new string(chars).Trim().Trim('.');
+            return string.IsNullOrWhiteSpace(cleaned) ? "package" : cleaned;
         }
 
         private static string Relative(string root, string path)
