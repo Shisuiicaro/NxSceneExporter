@@ -106,7 +106,7 @@ namespace Nexus.NxScene.Editor
             { "bundleTerrainDataChanged", "Exported terrain {0} has different terrain data" },
             { "bundleMaterialAssignmentChanged", "Exported renderer {0} lost material {1}: {2}" },
             { "bundleMaterialShaderChanged", "Bundle material {0} changed shader from {1} to {2}" },
-            { "bundleMaterialQueueChanged", "Bundle material {0} changed render queue from {1} to {2}" },
+            { "bundleMaterialQueueChanged", "Render queue mismatch: {0} / {1} ({2}), expected {3}, got {4}" },
             { "bundleMaterialKeywordsChanged", "Bundle material {0} lost shader keywords" },
             { "tempMaterialFallback", "Material {0} was kept embedded because its temporary asset could not be written: {1}" },
             { "tempAssetFallback", "Asset {0} was kept embedded because its temporary asset could not be written: {1}" },
@@ -193,7 +193,7 @@ namespace Nexus.NxScene.Editor
             { "bundleTerrainDataChanged", "O terreno exportado {0} possui dados diferentes" },
             { "bundleMaterialAssignmentChanged", "O renderizador exportado {0} perdeu o material {1}: {2}" },
             { "bundleMaterialShaderChanged", "O material {0} do bundle mudou o shader de {1} para {2}" },
-            { "bundleMaterialQueueChanged", "O material {0} do bundle mudou a fila de renderização de {1} para {2}" },
+            { "bundleMaterialQueueChanged", "Fila de renderização incorreta: {0} / {1} ({2}), esperado {3}, obtido {4}" },
             { "bundleMaterialKeywordsChanged", "O material {0} do bundle perdeu palavras-chave do shader" },
             { "tempMaterialFallback", "O material {0} foi mantido incorporado porque o arquivo temporário não pôde ser gravado: {1}" },
             { "tempAssetFallback", "O recurso {0} foi mantido incorporado porque o arquivo temporário não pôde ser gravado: {1}" },
@@ -421,6 +421,7 @@ namespace Nexus.NxScene.Editor
             var assetItems = new List<ExportItem>();
             var assetBySignature = new Dictionary<string, ExportItem>(StringComparer.Ordinal);
             var generatedMeshAssets = new Dictionary<int, Mesh>();
+            var materialCopies = new Dictionary<Material, Material>();
             var transientReferences = new Dictionary<int, int>();
             var exportWarnings = new List<string>();
             bool assetEditing = false;
@@ -449,7 +450,7 @@ namespace Nexus.NxScene.Editor
                             clone.transform.localRotation = Quaternion.identity;
                             clone.transform.localScale = Vector3.one;
                             if (m_source != SourceKind.CurrentScene) StripScripts(clone);
-                            PrepareBundleClone(clone, tempAssetRoot, createdAssets, generatedMeshAssets, exportWarnings);
+                            PrepareBundleClone(clone, tempAssetRoot, createdAssets, generatedMeshAssets, materialCopies, exportWarnings);
                             assetPath = AssetDatabase.GenerateUniqueAssetPath(tempAssetRoot + "/" + BundleAssetFileName("prefab", roots[i], ".prefab"));
                             PrefabUtility.SaveAsPrefabAsset(clone, assetPath);
                             DestroyImmediate(clone);
@@ -467,6 +468,7 @@ namespace Nexus.NxScene.Editor
                 AssetDatabase.SaveAssets();
                 AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
 
+                RestoreMaterialQueues(materialCopies);
                 string bundlesRoot = Path.Combine(tempDir, "bundles");
                 var targets = new List<Tuple<string, BuildTarget>>
                 {
@@ -932,7 +934,9 @@ namespace Nexus.NxScene.Editor
                             var sourceMaterial = slot < sourceMaterials.Length ? sourceMaterials[slot] : null;
                             if (sourceMaterial == null || sourceMaterial.shader == null || IsBuiltInConvertibleShaderName(sourceMaterial.shader.name)) continue;
                             if (sourceMaterial.shader.name != bundledMaterial.shader.name) throw new InvalidDataException(string.Format(T("bundleMaterialShaderChanged"), bundledMaterial.name, sourceMaterial.shader.name, bundledMaterial.shader.name));
-                            if (sourceMaterial.renderQueue != bundledMaterial.renderQueue) throw new InvalidDataException(string.Format(T("bundleMaterialQueueChanged"), bundledMaterial.name, sourceMaterial.renderQueue, bundledMaterial.renderQueue));
+                            if (sourceMaterial.renderQueue != bundledMaterial.renderQueue)
+                                throw new InvalidDataException(string.Format(T("bundleMaterialQueueChanged"), GetHierarchyPath(sourceRenderer.transform),
+                                    sourceMaterial.name, sourceMaterial.shader.name, sourceMaterial.renderQueue, bundledMaterial.renderQueue));
                             var sourceKeywords = sourceMaterial.shaderKeywords ?? Array.Empty<string>();
                             var bundledKeywords = bundledMaterial.shaderKeywords ?? Array.Empty<string>();
                             if (!sourceKeywords.SequenceEqual(bundledKeywords)) throw new InvalidDataException(string.Format(T("bundleMaterialKeywordsChanged"), bundledMaterial.name));
@@ -1172,10 +1176,9 @@ namespace Nexus.NxScene.Editor
             return clone;
         }
 
-        private void PrepareBundleClone(GameObject clone, string tempAssetRoot, List<string> createdAssets, Dictionary<int, Mesh> generatedMeshAssets, List<string> warnings)
+        private void PrepareBundleClone(GameObject clone, string tempAssetRoot, List<string> createdAssets, Dictionary<int, Mesh> generatedMeshAssets, Dictionary<Material, Material> materialCopies, List<string> warnings)
         {
             var terrainDataCopies = new Dictionary<int, TerrainData>();
-            var materialCopies = new Dictionary<int, Material>();
             foreach (var filter in clone.GetComponentsInChildren<MeshFilter>(true))
                 filter.sharedMesh = EnsureBundleMesh(filter.sharedMesh, tempAssetRoot, createdAssets, generatedMeshAssets, warnings);
             foreach (var renderer in clone.GetComponentsInChildren<SkinnedMeshRenderer>(true))
@@ -1268,23 +1271,37 @@ namespace Nexus.NxScene.Editor
             return source;
         }
 
-        private Material EnsureBundleMaterial(Material source, string tempAssetRoot, List<string> createdAssets, Dictionary<int, Material> copies, List<string> warnings)
+        private Material EnsureBundleMaterial(Material source, string tempAssetRoot, List<string> createdAssets, Dictionary<Material, Material> copies, List<string> warnings)
         {
             if (source == null) return null;
             string sourcePath = AssetDatabase.GetAssetPath(source);
             if (sourcePath.StartsWith("Library/", StringComparison.OrdinalIgnoreCase) || sourcePath.StartsWith("Resources/", StringComparison.OrdinalIgnoreCase)) return source;
             if (IsStandaloneAsset(source, sourcePath)) return source;
-            if (copies.TryGetValue(source.GetInstanceID(), out var cached)) return cached;
+            if (copies.TryGetValue(source, out var cached)) return cached;
             var copy = UnityEngine.Object.Instantiate(source);
             copy.name = source.name;
+            copy.renderQueue = source.renderQueue;
             if (TryCreateTempAsset(copy, tempAssetRoot, "mat", ".mat", createdAssets, out _, out var error))
             {
-                copies.Add(source.GetInstanceID(), copy);
+                copies.Add(source, copy);
                 return copy;
             }
             warnings.Add(string.Format(T("tempMaterialFallback"), source.name, error));
-            copies[source.GetInstanceID()] = source;
+            copies[source] = source;
             return source;
+        }
+
+        private static void RestoreMaterialQueues(Dictionary<Material, Material> materialCopies)
+        {
+            foreach (var pair in materialCopies)
+            {
+                var source = pair.Key;
+                var copy = pair.Value;
+                if (copy == source || copy.renderQueue == source.renderQueue) continue;
+                copy.renderQueue = source.renderQueue;
+                EditorUtility.SetDirty(copy);
+                AssetDatabase.SaveAssetIfDirty(copy);
+            }
         }
 
         private static bool IsStandaloneAsset(UnityEngine.Object asset, string path)
