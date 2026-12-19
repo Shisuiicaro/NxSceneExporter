@@ -107,7 +107,7 @@ namespace Nexus.NxScene.Editor
             { "bundleMaterialAssignmentChanged", "Exported renderer {0} lost material {1}: {2}" },
             { "bundleMaterialShaderChanged", "Bundle material {0} changed shader from {1} to {2}" },
             { "bundleMaterialQueueChanged", "Render queue mismatch: {0} / {1} ({2}), expected {3}, got {4}" },
-            { "bundleMaterialKeywordsChanged", "Bundle material {0} lost shader keywords" },
+            { "bundleMaterialKeywordsChanged", "Shader keywords differ: {0} / {1} ({2}). Missing [{3}]. Added [{4}]." },
             { "tempMaterialFallback", "Material {0} was kept embedded because its temporary asset could not be written: {1}" },
             { "tempAssetFallback", "Asset {0} was kept embedded because its temporary asset could not be written: {1}" },
             { "bundleParticleMissing", "Exported particle system {0} has no matching source particle system" },
@@ -194,7 +194,7 @@ namespace Nexus.NxScene.Editor
             { "bundleMaterialAssignmentChanged", "O renderizador exportado {0} perdeu o material {1}: {2}" },
             { "bundleMaterialShaderChanged", "O material {0} do bundle mudou o shader de {1} para {2}" },
             { "bundleMaterialQueueChanged", "Fila de renderização incorreta: {0} / {1} ({2}), esperado {3}, obtido {4}" },
-            { "bundleMaterialKeywordsChanged", "O material {0} do bundle perdeu palavras-chave do shader" },
+            { "bundleMaterialKeywordsChanged", "Palavras-chave diferentes: {0} / {1} ({2}). Ausentes [{3}]. Adicionadas [{4}]." },
             { "tempMaterialFallback", "O material {0} foi mantido incorporado porque o arquivo temporário não pôde ser gravado: {1}" },
             { "tempAssetFallback", "O recurso {0} foi mantido incorporado porque o arquivo temporário não pôde ser gravado: {1}" },
             { "bundleParticleMissing", "O sistema de partículas exportado {0} não corresponde a um sistema de origem" },
@@ -468,7 +468,7 @@ namespace Nexus.NxScene.Editor
                 AssetDatabase.SaveAssets();
                 AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
 
-                RestoreMaterialQueues(materialCopies);
+                RestoreMaterialSettings(materialCopies);
                 string bundlesRoot = Path.Combine(tempDir, "bundles");
                 var targets = new List<Tuple<string, BuildTarget>>
                 {
@@ -939,7 +939,10 @@ namespace Nexus.NxScene.Editor
                                     sourceMaterial.name, sourceMaterial.shader.name, sourceMaterial.renderQueue, bundledMaterial.renderQueue));
                             var sourceKeywords = sourceMaterial.shaderKeywords ?? Array.Empty<string>();
                             var bundledKeywords = bundledMaterial.shaderKeywords ?? Array.Empty<string>();
-                            if (!sourceKeywords.SequenceEqual(bundledKeywords)) throw new InvalidDataException(string.Format(T("bundleMaterialKeywordsChanged"), bundledMaterial.name));
+                            if (!ShaderKeywordsMatch(sourceKeywords, bundledKeywords))
+                                throw new InvalidDataException(string.Format(T("bundleMaterialKeywordsChanged"), GetHierarchyPath(sourceRenderer.transform),
+                                    sourceMaterial.name, sourceMaterial.shader.name, string.Join(", ", sourceKeywords.Except(bundledKeywords)),
+                                    string.Join(", ", bundledKeywords.Except(sourceKeywords))));
                             for (int i = 0; i < sourceMaterial.shader.GetPropertyCount(); i++)
                             {
                                 if (sourceMaterial.shader.GetPropertyType(i) != ShaderPropertyType.Texture) continue;
@@ -1291,13 +1294,22 @@ namespace Nexus.NxScene.Editor
             return source;
         }
 
-        private static void RestoreMaterialQueues(Dictionary<Material, Material> materialCopies)
+        private static bool ShaderKeywordsMatch(string[] source, string[] copy)
+        {
+            return source.SequenceEqual(copy) || new HashSet<string>(source, StringComparer.Ordinal).SetEquals(copy);
+        }
+
+        private static void RestoreMaterialSettings(Dictionary<Material, Material> materialCopies)
         {
             foreach (var pair in materialCopies)
             {
                 var source = pair.Key;
                 var copy = pair.Value;
-                if (copy == source || copy.renderQueue == source.renderQueue) continue;
+                if (copy == source) continue;
+                var keywords = source.shaderKeywords ?? Array.Empty<string>();
+                bool keywordsChanged = !ShaderKeywordsMatch(keywords, copy.shaderKeywords ?? Array.Empty<string>());
+                if (!keywordsChanged && copy.renderQueue == source.renderQueue) continue;
+                if (keywordsChanged) copy.shaderKeywords = keywords;
                 copy.renderQueue = source.renderQueue;
                 EditorUtility.SetDirty(copy);
                 AssetDatabase.SaveAssetIfDirty(copy);
