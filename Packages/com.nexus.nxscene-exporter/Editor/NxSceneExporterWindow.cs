@@ -414,7 +414,7 @@ namespace Nexus.NxScene.Editor
                 return;
             }
 
-            string tempDir = Path.Combine(Path.GetTempPath(), "nxscene_" + Guid.NewGuid().ToString("N"));
+            string tempDir = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(Application.dataPath)), "Temp", "nxscene_" + Guid.NewGuid().ToString("N"));
             string tempAssetRoot = "Assets/Nexus/Temp/NxSceneExport/" + Guid.NewGuid().ToString("N");
             var createdAssets = new List<string>();
             var items = new List<ExportItem>();
